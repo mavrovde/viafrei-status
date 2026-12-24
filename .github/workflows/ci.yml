@@ -1,12 +1,12 @@
-# Every pull request, every push to main (Release Please waits for it), and once more for a release (release.yml
-# calls it on the tagged commit).
+# Every pull request into main and every push to main. Release Please and release.yml wait for the run on main.
 name: CI
 
 on:
+  # A pull request moved to main from another base starts anew, so a green run against the old base never counts.
   pull_request:
+    branches: [main]
   push:
     branches: [main]
-  workflow_call:
 
 permissions:
   contents: read
