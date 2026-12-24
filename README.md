@@ -19,7 +19,7 @@ docker build -t viafrei-status:dev .
 bash scripts/image-smoke.sh viafrei-status:dev
 ```
 
-The published image is private; the code is public.
+The published image is `ghcr.io/mavrovde/viafrei-status`, signed by the release workflow.
 
 ## What belongs here
 
