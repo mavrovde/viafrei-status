@@ -9,4 +9,4 @@ In scope: the page, the web server's settings and the published image.
 | Tests of what the page may contain | every pull request and every release |
 | The image's test (not root, read-only, every path) and the Trivy scan | every pull request and every release |
 | gitleaks over the full history | every pull request and every release |
-| The pushed image: its signature, a Trivy scan of both platforms, and that it cannot be pulled without sign-in | every release |
+| The pushed image: its signature, the image's test, and a Trivy scan of both platforms | every release |
