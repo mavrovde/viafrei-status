@@ -28,8 +28,8 @@ The three files, what they may contain, their web server and the tests. The page
 ## Change it
 
 1. Edit `site/` and run `npm test` (Node 22 or newer, nothing to install).
-2. Raise the version in `package.json` and add a block to `CHANGELOG.md`.
-3. Open a pull request. After the review, merge it and push the tag `vX.Y.Z`: the release workflow tests, builds, signs and publishes the image.
+2. Open a pull request whose title is a [Conventional Commit](https://www.conventionalcommits.org), such as `fix: the page names the new address`. Leave the version and `CHANGELOG.md` alone.
+3. The release is a pull request of its own, written by Release Please: see [docs/releasing.md](docs/releasing.md).
 
 ## Security
 
