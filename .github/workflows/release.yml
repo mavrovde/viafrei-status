@@ -1,4 +1,5 @@
-# Publishes the image of a release, and nothing else. Started by a pushed tag vX.Y.Z.
+# Publishes the image of a release, and nothing else. It always runs ON a tag vX.Y.Z: started by release-please.yml,
+# by a tag pushed by hand, or to retry (gh workflow run release.yml --ref vX.Y.Z).
 # Order: gate, the whole CI on the tagged commit, push by digest and sign,
 # check what was pushed, and only then the version tag and the release page.
 # A failure before the last job leaves no version behind.
@@ -7,6 +8,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,6 +42,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          [[ $GITHUB_REF == "refs/tags/$TAG" ]] || { echo "::error::this run is on $GITHUB_REF, not on a tag"; exit 1; }
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
           [[ $(jq -r .version package.json) == "${TAG#v}" ]] || { echo "::error::$TAG is not package.json's version"; exit 1; }
           git fetch --no-tags origin main
@@ -151,10 +154,19 @@ jobs:
           docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           got=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
           [[ $got == "$DIGEST" ]] || { echo "::error::$IMAGE:$VERSION points at $got, not $DIGEST"; exit 1; }
+      # Release Please left a draft; a tag pushed by hand has none. A published page is never changed.
       - name: The release page
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           { awk -v v="## [$VERSION]" 'index($0, "## [") == 1 {on = index($0, v) == 1; next} on' CHANGELOG.md
             printf '\nImage: %s@%s\nCommit: %s\n' "$IMAGE" "$DIGEST" "$GITHUB_SHA"; } > notes.md
-          gh release create "v$VERSION" --verify-tag --title "viafrei-status $VERSION" --notes-file notes.md
+          page=(--verify-tag --title "viafrei-status $VERSION" --notes-file notes.md)
+          if draft=$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>&1); then
+            [[ $draft == true ]] || { echo "::error::v$VERSION has a published release page already"; exit 1; }
+            gh release edit "v$VERSION" --draft=false "${page[@]}"
+          elif [[ $draft == *"release not found"* ]]; then
+            gh release create "v$VERSION" "${page[@]}"
+          else
+            echo "::error::cannot tell whether v$VERSION has a release page: $draft"; exit 1
+          fi
