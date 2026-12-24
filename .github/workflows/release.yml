@@ -129,6 +129,23 @@ jobs:
             --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null
       - name: The pushed image answers
         run: docker pull -q "$IMAGE@$DIGEST" && bash scripts/image-smoke.sh "$IMAGE@$DIGEST" "$VERSION"
+      - name: Trivy over the pushed image, both platforms
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
+              aquasec/trivy:0.76.0@sha256:2416d1f74045b57274df1a340eee6b510cacd73c66a6ccb8da092b117eb7d222 \
+              image --image-src remote --platform "$platform" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
+              "$IMAGE@$DIGEST"
+          done
+      - name: Still not released (nothing took the version while this run built)
+        run: |
+          if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "::error::$IMAGE:$VERSION exists already"; exit 1
+          fi
+          [[ $out == *"not found"* || $out == *"manifest unknown"* ]] || { echo "::error::cannot tell whether $IMAGE:$VERSION exists: $out"; exit 1; }
       - name: The version tag
         run: |
           docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE@$DIGEST"

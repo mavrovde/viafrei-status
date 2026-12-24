@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Is IMAGE:VERSION still unreleased? A release is never rebuilt or re-tagged,
-# so the release workflow asks this before it builds and again before it tags.
+# so the release workflow asks this before it builds.
 #
 #   scripts/ghcr-not-released.sh ghcr.io/<owner>/<name> <version>
 #
@@ -21,7 +21,7 @@
 #     after the owner itself was read; every other answer fails closed.
 #   * anything else                         → exit 1 (cannot tell, so refuse)
 #
-# DOCKER and GH name the two programs (the self-test stubs them).
+# DOCKER and GH name the two programs.
 set -uo pipefail
 
 IMAGE="${1:-}"
