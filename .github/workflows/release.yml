@@ -140,10 +140,12 @@ jobs:
               image --image-src remote --platform "$platform" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
               "$IMAGE@$DIGEST"
           done
-      - name: Still not released (nothing took the version while this run built)
+      - name: Still not released (nobody else took the version while this run built)
         run: |
-          if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
-            echo "::error::$IMAGE:$VERSION exists already"; exit 1
+          if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' 2>&1); then
+            # The same digest is this run's own tag: a repeated job goes on to the release page.
+            [[ $(jq -r .digest <<< "$out") == "$DIGEST" ]] || { echo "::error::$IMAGE:$VERSION exists already"; exit 1; }
+            exit 0
           fi
           [[ $out == *"not found"* || $out == *"manifest unknown"* ]] || { echo "::error::cannot tell whether $IMAGE:$VERSION exists: $out"; exit 1; }
       - name: The version tag
