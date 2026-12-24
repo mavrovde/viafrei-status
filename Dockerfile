@@ -1,6 +1,6 @@
 # The page of status.viafrei.de and a web server for its three files.
 # Runs as uid 101 with a read-only root file system; it needs a tmpfs at /tmp.
-FROM nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+FROM nginx:1.31-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 RUN apk upgrade --no-cache && rm -rf /usr/share/nginx/html /etc/nginx/conf.d /docker-entrypoint.d /docker-entrypoint.sh
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY site /srv/site
