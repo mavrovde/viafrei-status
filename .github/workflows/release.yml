@@ -1,7 +1,7 @@
 # Publishes the image of a release, and nothing else. It always runs ON a tag vX.Y.Z: started by release-please.yml,
 # by a tag pushed by hand, or to retry (gh workflow run release.yml --ref vX.Y.Z).
-# Order: gate, the whole CI on the tagged commit, push by digest and sign,
-# check what was pushed, and only then the version tag and the release page.
+# Order: gate (CI passed on the tagged commit: it is not run again), build, run and scan the image, push the checked
+# layers by digest and sign, and only then the version tag and the release page.
 # A failure before the last job leaves no version behind.
 name: Release
 
@@ -30,6 +30,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      actions: read # the workflow runs on the commit (scripts/ci-gate.sh)
     outputs:
       version: ${{ steps.tag.outputs.version }}
     steps:
@@ -48,6 +49,13 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "::error::$TAG is not on main"; exit 1; }
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate --slurp "repos/$GH_REPO/actions/runs?head_sha=$GITHUB_SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
+          scripts/ci-gate.sh "$GITHUB_SHA" "$GH_REPO" < "$RUNNER_TEMP/runs.json"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -59,14 +67,9 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: bash scripts/ghcr-not-released.sh "$IMAGE" "$VERSION"
 
-  ci:
-    name: CI
-    needs: gate
-    uses: ./.github/workflows/ci.yml
-
   publish:
-    name: Push by digest and sign
-    needs: [gate, ci]
+    name: Build, check, push by digest, sign
+    needs: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -79,31 +82,61 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: viafrei-status:check
+          build-args: |
+            VERSION=${{ needs.gate.outputs.version }}
+            GIT_SHA=${{ github.sha }}
+      - name: It answers as production runs it
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: bash scripts/image-smoke.sh viafrei-status:check "$VERSION"
+      - name: Trivy (high and critical, with a fix)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.76.0@sha256:2416d1f74045b57274df1a340eee6b510cacd73c66a6ccb8da092b117eb7d222 \
+            image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress viafrei-status:check
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: build
+      # The same builder, so the layers come from the cache of the build that was checked.
+      - name: Push by digest (no tag yet)
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           provenance: mode=max
           sbom: true
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             VERSION=${{ needs.gate.outputs.version }}
             GIT_SHA=${{ github.sha }}
+      - name: The pushed image is the checked one
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          content() { docker image inspect "$1" --format '{{json .RootFS.Layers}} {{json .Config.User}} {{json .Config.Entrypoint}} {{json .Config.Labels}}'; }
+          docker pull -q "$IMAGE@$DIGEST"
+          checked=$(content viafrei-status:check)
+          pushed=$(content "$IMAGE@$DIGEST")
+          [[ -n $checked && $pushed == "$checked" ]] || { echo "::error::$DIGEST is not the image that was checked"; exit 1; }
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "$IMAGE@$DIGEST"
 
   release:
-    name: Check, tag, release page
+    name: Tag and release page
     needs: [gate, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -128,19 +161,6 @@ jobs:
         run: |
           cosign verify "$IMAGE@$DIGEST" --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
             --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null
-      - name: The pushed image answers
-        run: docker pull -q "$IMAGE@$DIGEST" && bash scripts/image-smoke.sh "$IMAGE@$DIGEST" "$VERSION"
-      - name: Trivy over the pushed image, both platforms
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for platform in linux/amd64 linux/arm64; do
-            docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
-              aquasec/trivy:0.76.0@sha256:2416d1f74045b57274df1a340eee6b510cacd73c66a6ccb8da092b117eb7d222 \
-              image --image-src remote --platform "$platform" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
-              "$IMAGE@$DIGEST"
-          done
       - name: Still not released (nobody else took the version while this run built)
         run: |
           if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' 2>&1); then

@@ -21,6 +21,48 @@ test('every action of the workflows is pinned by commit', () => {
   assert.deepEqual(uses.filter((u) => !u.startsWith('./') && !/@[0-9a-f]{40}$/.test(u)), []);
 });
 
+// What release.yml has to keep, as one line per rule that is broken.
+function releaseFaults(yml) {
+  const faults = [];
+  const job = (name) => yml.match(new RegExp(`\\n  ${name}:\\n(?:(?:    .*)?\\n)+`))?.[0] ?? '';
+  const order = (name, ...steps) => {
+    const at = steps.map((s) => job(name).indexOf(s));
+    if (at.some((n, i) => n < 0 || n <= (at[i - 1] ?? -1))) faults.push(`${name}: ${steps.join(' < ')}`);
+  };
+  order('gate', 'merge-base --is-ancestor', 'scripts/ci-gate.sh "$GITHUB_SHA"', 'ghcr-not-released.sh');
+  order('publish', 'load: true', 'image-smoke.sh viafrei-status:check', 'aquasec/trivy', '--exit-code 1', 'push-by-digest=true',
+    'content viafrei-status:check', 'cosign sign');
+  order('release', 'cosign verify', 'imagetools create', 'gh release edit');
+  if (!/\n    needs: gate\n/.test(job('publish'))) faults.push('publish does not wait for the gate');
+  if (!/\n    needs: \[gate, publish\]\n/.test(job('release'))) faults.push('release does not wait for publish');
+  if ([...yml.matchAll(/platforms: (.*)/g)].some((m) => m[1] !== 'linux/amd64') || /qemu/i.test(yml)) faults.push('not amd64 alone');
+  if (/continue-on-error|\|\| true|always\(\)/.test(yml)) faults.push('a failure is ignored');
+  return faults;
+}
+
+test('a release is gated on CI, checked before it is pushed, and signed before it is tagged', () => {
+  const yml = read('.github/workflows/release.yml');
+  assert.deepEqual(releaseFaults(yml), []);
+  const step = (name) => yml.match(new RegExp(`      - name: ${name}.*\\n(?:        .*\\n)+`))[0];
+  const trivy = step('Trivy');
+  for (const [what, broken] of Object.entries({
+    'no CI gate': yml.replace(step('CI passed'), ''),
+    'no scan': yml.replace(trivy, ''),
+    'the scan after the push': yml.replace(trivy, '').replace('      - name: The pushed image is', `${trivy}$&`),
+    'the scan cannot fail': yml.replace('--exit-code 1', '--exit-code 0'),
+    'no smoke': yml.replace(step('It answers'), ''),
+    'no comparison of what was pushed': yml.replace(step('The pushed image is'), ''),
+    'no signature': yml.replace('cosign sign', 'echo'),
+    'the tag is not behind the signature': yml.replace(step('The signature is'), ''),
+    'publish without the gate': yml.replace('    needs: gate\n', ''),
+    'two platforms': yml.replace('platforms: linux/amd64', 'platforms: linux/amd64,linux/arm64'),
+    'an ignored failure': yml.replace(trivy, `${trivy}        continue-on-error: true\n`),
+  })) {
+    assert.notEqual(broken, yml, what);
+    assert.notDeepEqual(releaseFaults(broken), [], what);
+  }
+});
+
 const SHA = 'a'.repeat(40);
 const REPO = 'o/r';
 const run = (over = {}) => ({
