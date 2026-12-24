@@ -1,0 +1,9 @@
+{
+  "name": "viafrei-status",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The page of status.viafrei.de",
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22" }
+}
